@@ -15,6 +15,7 @@ shows by itself after power-up.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass
 from collections.abc import Iterator
@@ -32,8 +33,8 @@ from .imaging import ImageSource
 
 log = logging.getLogger(__name__)
 
-__all__ = ["DeviceDetails", "device_info", "list_devices", "send_image",
-           "store_default_image"]
+__all__ = ["DeviceDetails", "Panel", "device_info", "list_devices",
+           "open_panel", "send_image", "store_default_image"]
 
 
 def _lcd_devices() -> list[DeviceInfo]:
@@ -78,8 +79,8 @@ def _build(info: DeviceInfo, *, hid_reports: bool) -> Device:
     return dev
 
 
-@contextmanager
-def _connected(device: str | None) -> Iterator[Device]:
+def _open(device: str | None) -> Device:
+    """Pick, build and connect a device (retrying on HID reports if its firmware needs them)."""
     info = _pick(device)
     quirks_hid = quirks_for(info.vid, info.pid, info.bcd_device).hid_reports
     dev = _build(info, hid_reports=False)
@@ -93,10 +94,96 @@ def _connected(device: str | None) -> Iterator[Device]:
         log.info("connect on the ordinary transport failed; retrying on HID reports")
         dev = _build(info, hid_reports=True)
         dev.connect()
+    return dev
+
+
+@contextmanager
+def _connected(device: str | None) -> Iterator[Device]:
+    dev = _open(device)
     try:
         yield dev
     finally:
         dev.disconnect()
+
+
+class Panel:
+    """A panel held open, which re-sends the current picture so it stays up.
+
+    The panels drop a picture once frames stop arriving, so a one-shot
+    :func:`send_image` fades after a few seconds.  Use this for something that
+    must stay on screen::
+
+        with trcc.open_panel() as panel:
+            panel.send_image("a.png")
+            ...
+            panel.send_image("b.png")     # the background thread now keeps b up
+
+    Thread-safe: ``send_image`` may be called from any thread.
+    """
+
+    def __init__(self, dev: Device, rotation: int = 0) -> None:
+        _check_rotation(rotation)
+        _check_supported(dev, rotation)
+        self._dev = dev
+        self._rotation = rotation
+        self._lock = threading.Lock()
+        self._payload: bytes | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._keep_alive, daemon=True,
+                                        name=f"trcc-keepalive-{dev.key}")
+        self._thread.start()
+
+    @property
+    def key(self) -> str:
+        return self._dev.key
+
+    def send_image(self, image: ImageSource, rotation: int | None = None) -> bool:
+        """Show *image* and keep it showing.  *rotation* overrides the panel's default."""
+        rot = self._rotation if rotation is None else rotation
+        _check_rotation(rot)
+        _check_supported(self._dev, rot)
+        payload = imaging.encode_payload(
+            image, self._dev.profile or DEFAULT_PROFILE, rot)
+        with self._lock:
+            ok = self._dev.send(payload)
+            if ok:
+                self._payload = payload
+        return ok
+
+    def _keep_alive(self) -> None:
+        while not self._stop.wait(self._dev.keepalive_interval):
+            with self._lock:
+                if self._payload is None or self._stop.is_set():
+                    continue
+                try:
+                    if not self._dev.send(self._payload):
+                        log.warning("%s: keep-alive frame was not delivered",
+                                    self._dev.key)
+                except TrccError as e:
+                    log.warning("%s: keep-alive failed: %s", self._dev.key, e)
+
+    def close(self) -> None:
+        """Stop re-sending and release the panel (it shows its last picture for a while, then goes idle)."""
+        self._stop.set()
+        self._thread.join(timeout=5)
+        with self._lock:
+            self._dev.disconnect()
+
+    def __enter__(self) -> Panel:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def open_panel(device: str | None = None, *, rotation: int = 0) -> Panel:
+    """Connect to a panel and return a :class:`Panel` (use it as a context manager)."""
+    dev = _open(device)
+    try:
+        return Panel(dev, rotation)
+    except Exception:
+        dev.disconnect()
+        raise
 
 
 @dataclass(frozen=True)

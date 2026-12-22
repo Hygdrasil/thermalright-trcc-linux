@@ -173,3 +173,19 @@ def test_boot_frame_rotation_matches_send_rotation():
     for r in (0, 90, 180, 270):
         src = _marked((240, 320) if r in (90, 270) else (320, 240))
         assert imaging.encode_boot_frame(src, p, r) == imaging.encode_payload(src, p, r)
+
+
+def test_panel_keeps_resending(fake, tmp_path, monkeypatch):
+    import time as _t
+    # un-stub sleep for the keep-alive wait (Event.wait is unaffected) but make it quick
+    monkeypatch.setattr("trcc.core.ports.device.Device.keepalive_interval", property(lambda self: 0.02))
+    with trcc.open_panel(rotation=0) as panel:
+        assert panel.key == "0402:3922"
+        assert panel.send_image(_png(tmp_path)) is True
+        fake.writes.clear()
+        deadline = _t.monotonic() + 3
+        while len(_frame_chunks(fake)) < 3 and _t.monotonic() < deadline:
+            _t.sleep(0.02)
+    assert len(_frame_chunks(fake)) >= 3          # the same picture re-sent without a call
+    with pytest.raises(ValueError):
+        trcc.open_panel(rotation=7)
