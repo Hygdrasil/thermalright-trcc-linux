@@ -59,6 +59,12 @@ def _png(tmp_path, color=(255, 0, 0)):
     return path
 
 
+def _frame_chunks(fake):
+    """Frame-data writes only (cmd 0x101F5 + chunk index), not init/poll/anim."""
+    return [d for cdb, d in fake.writes
+            if struct.unpack("<I", cdb[:4])[0] & 0xFFFFFF == 0x0101F5]
+
+
 def test_list_devices(fake):
     assert trcc.list_devices() == ["0402:3922"]
 
@@ -87,3 +93,68 @@ def test_no_device(monkeypatch):
     monkeypatch.setattr(linux, "scan_devices", lambda: [])
     with pytest.raises(trcc.DeviceNotFoundError):
         api.send_image("x.png")
+
+
+# ── rotation ──────────────────────────────────────────────────────────────
+
+from trcc import imaging  # noqa: E402
+from trcc.core.protocol import DeviceProfile  # noqa: E402
+
+
+def _marked(size=(240, 320)):
+    """Black picture with a red pixel block in the top-left corner."""
+    img = Image.new("RGB", size, (0, 0, 0))
+    img.paste((255, 0, 0), (0, 0, 8, 8))
+    return img
+
+
+def _px(payload: bytes, width: int, x: int, y: int) -> int:
+    i = (y * width + x) * 2
+    return payload[i] | payload[i + 1] << 8
+
+
+@pytest.mark.parametrize("profile", [
+    DeviceProfile(320, 320), DeviceProfile(320, 240),
+    DeviceProfile(640, 480, rotate=True, encode_base=90),
+    DeviceProfile(854, 480, rotate=True, widescreen=True, encode_base=270),
+])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_every_rotation_fills_the_same_buffer(profile, rotation):
+    out = imaging.encode_payload(Image.new("RGB", (50, 70), (9, 9, 9)), profile, rotation)
+    assert len(out) == profile.width * profile.height * 2
+
+
+def test_rotation_moves_the_marker_clockwise_on_a_plain_panel():
+    p = DeviceProfile(320, 240)             # 320 wide, 240 tall buffer
+    red = 0xF800
+    # upright: marker stays top-left of the buffer
+    up = imaging.encode_payload(_marked((320, 240)), p, 0)
+    assert _px(up, 320, 0, 0) == red
+    # 180: marker lands bottom-right
+    r180 = imaging.encode_payload(_marked((320, 240)), p, 180)
+    assert _px(r180, 320, 319, 239) == red and _px(r180, 320, 0, 0) == 0
+    # 90: picture is fitted upright to 240x320 (portrait), the wire turns it onto the buffer
+    r90 = imaging.encode_payload(_marked((240, 320)), p, 90)
+    assert _px(r90, 320, 0, 239) == red and _px(r90, 320, 0, 0) == 0
+    r270 = imaging.encode_payload(_marked((240, 320)), p, 270)
+    assert _px(r270, 320, 319, 0) == red and _px(r270, 320, 0, 0) == 0
+
+
+def test_send_image_rotation_is_validated(fake, tmp_path):
+    with pytest.raises(ValueError):
+        trcc.send_image(_png(tmp_path), rotation=45)
+    with pytest.raises(ValueError):
+        trcc.send_image(_png(tmp_path), rotation=True)
+
+
+def test_send_image_with_rotation(fake, tmp_path):
+    assert trcc.send_image(_png(tmp_path), rotation=90) is True
+    assert sum(len(d) for d in _frame_chunks(fake)) == 320 * 320 * 2
+
+
+def test_device_info(fake):
+    d = trcc.device_info()
+    assert (d.key, d.wire, d.resolution, d.pm, d.sub) == ("0402:3922", "scsi", (320, 320), 100, 0)
+    assert d.stored_image_supported is True and d.jpeg is False
+    assert d.rotations == (0, 90, 180, 270)
+    assert d.port == "1-1" and d.vendor and d.product

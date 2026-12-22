@@ -15,6 +15,7 @@ from PIL import Image
 
 from .core._frames import pad_rows
 from .core.errors import TrccError
+from .core.models import oriented_resolution
 from .core.protocol import DeviceProfile, wire_angle
 
 log = logging.getLogger(__name__)
@@ -87,10 +88,28 @@ def jpeg(img: Image.Image, max_size: int = 0, quality: int = 95) -> bytes:
     return data
 
 
-def encode_payload(source: ImageSource, profile: DeviceProfile) -> bytes:
-    """The exact payload a ``Device.send`` wants for *source* on *profile*."""
-    img = fit(load(source), profile.resolution)
-    img = rotate_cw(img, wire_angle(profile, 0, False))
+def canvas(profile: DeviceProfile, rotation: int) -> tuple[int, int]:
+    """The upright size a picture is fitted to at a user *rotation*.
+
+    Portrait (90/270) swaps width and height; a non-square "rotate" panel uses
+    its portrait spelling (short side first), exactly as the original app does.
+    """
+    w, h = profile.resolution
+    if profile.rotate and w != h and rotation in (90, 270):
+        return (min(w, h), max(w, h))
+    return oriented_resolution((w, h), rotation)
+
+
+def encode_payload(source: ImageSource, profile: DeviceProfile,
+                   rotation: int = 0) -> bytes:
+    """The exact payload a ``Device.send`` wants for *source* on *profile*.
+
+    *rotation* (0/90/180/270) turns the picture clockwise as the viewer sees
+    it: the picture is fitted upright to :func:`canvas`, then the panel's wire
+    angle for that rotation is applied.
+    """
+    img = fit(load(source), canvas(profile, rotation))
+    img = rotate_cw(img, wire_angle(profile, rotation, False))
     if profile.encode_baseline:
         img = rotate_cw(img, profile.encode_baseline)
     if profile.jpeg:

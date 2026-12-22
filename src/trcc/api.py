@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -31,7 +32,8 @@ from .imaging import ImageSource
 
 log = logging.getLogger(__name__)
 
-__all__ = ["list_devices", "send_image", "store_default_image"]
+__all__ = ["DeviceDetails", "device_info", "list_devices", "send_image",
+           "store_default_image"]
 
 
 def _lcd_devices() -> list[DeviceInfo]:
@@ -97,8 +99,49 @@ def _connected(device: str | None) -> Iterator[Device]:
         dev.disconnect()
 
 
+@dataclass(frozen=True)
+class DeviceDetails:
+    """What a connected panel reports about itself."""
+    key: str                         # "vid:pid" (plus "@port" if twins are attached)
+    vendor: str
+    product: str
+    vid: int
+    pid: int
+    wire: str                        # "scsi" | "hid" | "bulk" | "ly"
+    resolution: tuple[int, int]      # pixels the panel reported at handshake
+    jpeg: bool                       # frames are sent as JPEG (else RGB565)
+    rotations: tuple[int, ...]       # rotations send_image accepts
+    stored_image_supported: bool     # store_default_image works on this panel
+    serial: str                      # "" if the panel has none
+    firmware_bcd: int                # USB bcdDevice, e.g. 0x0407 = firmware 4.07
+    pm: int                          # model byte from the handshake (FBL on SCSI)
+    sub: int                         # sub-variant byte from the handshake
+    port: str | None                 # USB port path, e.g. "1-13.4"
+
+
+def device_info(device: str | None = None) -> DeviceDetails:
+    """Connect to a panel and report what it says about itself.
+
+    Runs the handshake, so this talks to the panel (a second or so on SCSI).
+    """
+    info = _pick(device)
+    with _connected(device) as dev:
+        hs = dev.handshake
+        profile = dev.profile or DEFAULT_PROFILE
+        return DeviceDetails(
+            key=dev.key, vendor=dev.info.vendor, product=dev.info.product,
+            vid=info.vid, pid=info.pid, wire=dev.info.wire.value,
+            resolution=hs.resolution if hs else profile.resolution,
+            jpeg=profile.jpeg, rotations=tuple(dev.info.orientations),
+            stored_image_supported=dev.can_boot_animate,
+            serial=(hs.serial if hs and hs.serial else info.serial) or "",
+            firmware_bcd=info.bcd_device,
+            pm=hs.pm_byte if hs else 0, sub=hs.sub_byte if hs else 0,
+            port=info.path)
+
+
 def send_image(image: ImageSource, device: str | None = None, *,
-               keep_showing: float = 0.0) -> bool:
+               keep_showing: float = 0.0, rotation: int = 0) -> bool:
     """Show *image* (path or ``PIL.Image``) on the panel.
 
     The image is stretched to the panel's resolution.  *device* is a key from
@@ -107,11 +150,22 @@ def send_image(image: ImageSource, device: str | None = None, *,
     Panels drop a picture once the stream stops (SCSI within ~30 s, bulk/LY
     within ~2-3 s, HID 4.07 sooner).  ``keep_showing=N`` keeps re-sending the
     frame for N seconds; use :func:`store_default_image` for something that
-    survives power cycles.  Returns ``True`` if the frame was written.
+    survives power cycles.
+
+    *rotation* turns the picture 0, 90, 180 or 270 degrees clockwise, for a
+    panel mounted sideways or upside down (see ``device_info().rotations`` for
+    what the panel allows; the picture is rotated in software, the panels have
+    no rotate command).  Returns ``True`` if the frame was written.
     """
+    if rotation not in (0, 90, 180, 270):
+        raise ValueError(f"rotation must be 0, 90, 180 or 270, got {rotation!r}")
     with _connected(device) as dev:
+        if rotation not in dev.info.orientations:
+            raise UnsupportedOperationError(
+                f"{dev.key} supports rotations {list(dev.info.orientations)}, "
+                f"not {rotation}")
         profile = dev.profile or DEFAULT_PROFILE
-        payload = imaging.encode_payload(image, profile)
+        payload = imaging.encode_payload(image, profile, rotation)
         ok = dev.send(payload)
         deadline = time.monotonic() + keep_showing
         while ok and time.monotonic() < deadline:

@@ -9,6 +9,8 @@ import trcc
 trcc.list_devices()                      # ['0402:3922']
 trcc.send_image("cat.png")               # show an image (path or PIL.Image)
 trcc.send_image("cat.png", keep_showing=30)   # keep re-sending for 30 s
+trcc.send_image("cat.png", rotation=90)  # 0/90/180/270 clockwise, for sideways-mounted panels
+trcc.device_info()                       # DeviceDetails(key=..., resolution=(320, 320), wire='scsi', ...)
 trcc.store_default_image("logo.png")     # write the power-up image to the panel's flash
 ```
 
@@ -17,6 +19,12 @@ Pass `device="0402:3922"` to either function when more than one panel is attache
 * `send_image` stretches the picture to the panel's resolution and writes it over the
   panel's own wire (SCSI, HID, bulk, LY). A panel drops a sent picture once the stream
   stops; use `keep_showing` for a while, or the stored image for good.
+* `rotation` rotates the picture in software (the panels have no rotate command) and only
+  accepts what `device_info().rotations` lists. Untested on real hardware: which way a
+  given cooler's screen is mounted decides whether 90 or 270 looks right to you.
+* `device_info()` runs the handshake and returns a `DeviceDetails`: key, vendor, product,
+  wire, resolution, JPEG or RGB565, allowed rotations, whether a stored image is supported,
+  serial, firmware (USB bcdDevice), the PM/SUB bytes and the USB port.
 * `store_default_image` uploads one frame to flash. This is the SCSI panels'
   boot-animation upload (240x240, 240x320, 320x240, 320x320 only). Other wires raise
   `UnsupportedOperationError`.
