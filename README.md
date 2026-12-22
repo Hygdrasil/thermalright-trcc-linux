@@ -11,7 +11,7 @@ trcc.send_image("cat.png")               # show an image (path or PIL.Image)
 trcc.send_image("cat.png", keep_showing=30)   # keep re-sending for 30 s
 trcc.send_image("cat.png", rotation=90)  # 0/90/180/270 clockwise, for sideways-mounted panels
 trcc.device_info()                       # DeviceDetails(key=..., resolution=(320, 320), wire='scsi', ...)
-trcc.store_default_image("logo.png")     # write the power-up image to the panel's flash
+trcc.store_default_image("logo.png", rotation=90)     # write the power-up image to the panel's flash
 ```
 
 Pass `device="0402:3922"` to either function when more than one panel is attached.

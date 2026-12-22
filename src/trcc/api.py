@@ -140,6 +140,18 @@ def device_info(device: str | None = None) -> DeviceDetails:
             port=info.path)
 
 
+def _check_rotation(rotation: int) -> None:
+    if isinstance(rotation, bool) or rotation not in (0, 90, 180, 270):
+        raise ValueError(f"rotation must be 0, 90, 180 or 270, got {rotation!r}")
+
+
+def _check_supported(dev: Device, rotation: int) -> None:
+    if rotation not in dev.info.orientations:
+        raise UnsupportedOperationError(
+            f"{dev.key} supports rotations {list(dev.info.orientations)}, "
+            f"not {rotation}")
+
+
 def send_image(image: ImageSource, device: str | None = None, *,
                keep_showing: float = 0.0, rotation: int = 0) -> bool:
     """Show *image* (path or ``PIL.Image``) on the panel.
@@ -157,13 +169,9 @@ def send_image(image: ImageSource, device: str | None = None, *,
     what the panel allows; the picture is rotated in software, the panels have
     no rotate command).  Returns ``True`` if the frame was written.
     """
-    if rotation not in (0, 90, 180, 270):
-        raise ValueError(f"rotation must be 0, 90, 180 or 270, got {rotation!r}")
+    _check_rotation(rotation)
     with _connected(device) as dev:
-        if rotation not in dev.info.orientations:
-            raise UnsupportedOperationError(
-                f"{dev.key} supports rotations {list(dev.info.orientations)}, "
-                f"not {rotation}")
+        _check_supported(dev, rotation)
         profile = dev.profile or DEFAULT_PROFILE
         payload = imaging.encode_payload(image, profile, rotation)
         ok = dev.send(payload)
@@ -174,22 +182,25 @@ def send_image(image: ImageSource, device: str | None = None, *,
         return ok
 
 
-def store_default_image(image: ImageSource, device: str | None = None) -> int:
+def store_default_image(image: ImageSource, device: str | None = None, *,
+                        rotation: int = 0) -> int:
     """Write *image* to the panel's flash as its power-up (boot) picture.
 
     Supported by SCSI panels at 240x240, 240x320, 320x240 and 320x320 (the
-    only geometries the firmware accepts).  Returns the number of frames
+    only geometries the firmware accepts).  *rotation* (0/90/180/270, clockwise)
+    works as in :func:`send_image`.  Returns the number of frames
     stored (1 on success, 0 when the panel rejected it); raises
     :class:`UnsupportedOperationError` for panels with no flash storage.
     """
+    _check_rotation(rotation)
     with _connected(device) as dev:
         if not dev.can_boot_animate:
             raise UnsupportedOperationError(
                 f"{dev.key}: this panel has no stored-image support "
                 "(flash upload exists on SCSI panels only)")
+        _check_supported(dev, rotation)
         profile = dev.profile or DEFAULT_PROFILE
-        resolution = profile.resolution
-        frame = imaging.encode_boot_frame(image, resolution, profile.byte_order)
+        frame = imaging.encode_boot_frame(image, profile, rotation)
         stored = dev.send_boot_animation([frame], [10])
         if stored != 1:
             log.warning("store_default_image: panel stored %d of 1 frame", stored)

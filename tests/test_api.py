@@ -158,3 +158,18 @@ def test_device_info(fake):
     assert d.stored_image_supported is True and d.jpeg is False
     assert d.rotations == (0, 90, 180, 270)
     assert d.port == "1-1" and d.vendor and d.product
+
+
+def test_store_default_image_rotation(fake, tmp_path):
+    img = tmp_path / "m.png"
+    _marked((320, 320)).save(img)
+    assert trcc.store_default_image(img, rotation=180) == 1
+    with pytest.raises(ValueError):
+        trcc.store_default_image(img, rotation=45)
+
+
+def test_boot_frame_rotation_matches_send_rotation():
+    p = DeviceProfile(320, 240)
+    for r in (0, 90, 180, 270):
+        src = _marked((240, 320) if r in (90, 270) else (320, 240))
+        assert imaging.encode_boot_frame(src, p, r) == imaging.encode_payload(src, p, r)

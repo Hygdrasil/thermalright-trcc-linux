@@ -119,7 +119,13 @@ def encode_payload(source: ImageSource, profile: DeviceProfile,
                     profile.wire_row_px * 2)
 
 
-def encode_boot_frame(source: ImageSource, resolution: tuple[int, int],
-                      byte_order: str) -> bytes:
-    """One flash-stored frame: always RGB565 at the panel's resolution."""
-    return rgb565(fit(load(source), resolution), byte_order)
+def encode_boot_frame(source: ImageSource, profile: DeviceProfile,
+                      rotation: int = 0) -> bytes:
+    """One flash-stored frame: always RGB565 at the panel's resolution.
+
+    Rotated like :func:`encode_payload`, but without the JPEG / hardware-mount
+    steps (the original skips them for flash frames too).
+    """
+    img = fit(load(source), canvas(profile, rotation))
+    img = rotate_cw(img, wire_angle(profile, rotation, False))
+    return rgb565(img, profile.byte_order)
