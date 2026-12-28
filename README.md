@@ -52,4 +52,4 @@ sudo udevadm control --reload && sudo udevadm trigger
 `pytest` (drives the real SCSI adapter through a scripted transport; no hardware needed).
 Not verified on real hardware in this fork.
 
-Upstream is GPL-3.0; so is this.
+Upstream is GPL-3.0-or-later; so is this. Modified by Kai Winzker, December 2026.
